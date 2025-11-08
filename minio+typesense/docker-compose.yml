@@ -1,0 +1,124 @@
+# Docker Compose Typesense
+#
+# This configuration is for a docbox server backend by a typesense search index.
+#
+# Requires the following environment variables in your .env file:
+# * TYPESENSE_API_KEY
+# * MINIO_ROOT_USER
+# * MINIO_ROOT_PASSWORD
+# * POSTGRES_PASSWORD
+# * SM_ENCRYPTION_KEY
+# * SM_ACCESS_KEY_ID
+# * SM_ACCESS_KEY_SECRET
+services:
+  # Database
+  database:
+    image: "postgres:latest"
+    ports:
+      - 8107:5432
+    environment:
+      POSTGRES_USER: docbox
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    networks:
+      - docbox
+    volumes:
+      - docbox-database-data:/var/lib/postgresql/data
+
+  # Search
+  search:
+    image: typesense/typesense:28.0
+    ports:
+      - 8108:8108
+    environment:
+      TYPESENSE_API_KEY: ${TYPESENSE_API_KEY}
+      TYPESENSE_DATA_DIR: /data
+    volumes:
+      - docbox-search-data:/data
+    networks:
+      - docbox
+
+  # Storage (ARN = arn:minio:sqs::primary:webhook)
+  storage:
+    image: minio/minio:latest
+    ports:
+      - 8109:9000
+    environment:
+      MINIO_NOTIFY_WEBHOOK_ENABLE_primary: "on"
+      MINIO_NOTIFY_WEBHOOK_ENDPOINT_primary: "http://docbox:8080/webhook/s3"
+      MINIO_NOTIFY_WEBHOOK_QUEUE_DIR: "/data/events"
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    command: server /data --console-address ":9001"
+    volumes:
+      - docbox-storage-data:/data
+    networks:
+      - docbox
+
+  # AWS Secrets Manager compatible server (https://github.com/jacobtread/loker)
+  secrets:
+    image: jacobtread/loker:0.2.0
+    ports:
+      - "8110:8080"
+    environment:
+      SM_DATABASE_PATH: /data/secrets.db
+      SM_ENCRYPTION_KEY: ${SM_ENCRYPTION_KEY}
+      SM_ACCESS_KEY_ID: ${SM_ACCESS_KEY_ID}
+      SM_ACCESS_KEY_SECRET: ${SM_ACCESS_KEY_SECRET}
+    volumes:
+      - docbox-secrets-data:/data
+    networks:
+      - docbox
+
+  # Office file converter server
+  office-convert-server:
+    image: jacobtread/office-convert-server:0.2.2
+    restart: unless-stopped
+    networks:
+      - docbox
+
+  # Docbox server
+  docbox:
+    image: jacobtread/docbox:0.5.0
+    ports:
+      - 8080:8080
+    environment:
+      RUST_LOG: docbox=debug
+      # Provide convert server data
+      CONVERT_SERVER_ADDRESS: http://office-convert-server:8080
+      # Provida storage server data
+      DOCBOX_S3_ENDPOINT: http://storage:9000
+      DOCBOX_S3_EXTERNAL_ENDPOINT: http://localhost:8109
+      DOCBOX_MPSC_QUEUE: true
+      DOCBOX_S3_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      DOCBOX_S3_ACCESS_KEY_SECRET: ${MINIO_ROOT_PASSWORD}
+      # Provide search server
+      DOCBOX_SEARCH_INDEX_FACTORY: typesense
+      TYPESENSE_URL: http://search:8108
+      TYPESENSE_API_KEY: ${TYPESENSE_API_KEY}
+      # Provide database server
+      POSTGRES_USER: docbox
+      POSTGRES_HOST: database
+      POSTGRES_PORT: 5432
+      DOCBOX_DB_CREDENTIAL_NAME: postgres/docbox/config
+      # Provide secret manager data
+      DOCBOX_SECRET_MANAGER: aws
+      DOCBOX_SECRETS_ENDPOINT: http://secrets:8080
+      DOCBOX_SECRETS_ACCESS_KEY_ID: ${SM_ACCESS_KEY_ID}
+      DOCBOX_SECRETS_ACCESS_KEY_SECRET: ${SM_ACCESS_KEY_SECRET}
+    networks:
+      - docbox
+    depends_on:
+      - database
+      - search
+      - storage
+      - secrets
+      - office-convert-server
+
+volumes:
+  docbox-database-data:
+  docbox-search-data:
+  docbox-storage-data:
+  docbox-secrets-data:
+
+networks:
+  docbox:
